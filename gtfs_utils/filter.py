@@ -31,6 +31,27 @@ Filter = BoundsFilter | RouteTypeFilter
 FilterFunction = Callable[[GtfsDict, Filter], GtfsDict]
 
 
+def _filter_fares(gtfs: GtfsDict, route_ids: pd.Series, stops: pd.DataFrame) -> None:
+    if "fare_rules" not in gtfs:
+        return
+
+    zone_ids = stops.get("zone_id", [])
+
+    def valid_rules(rules):
+        # GTFS Fares v1 only requires fare_id. Check each constraint when supplied.
+        valid = rules["fare_id"].notnull()
+        for column in ("route_id", "origin_id", "destination_id", "contains_id"):
+            if column not in rules:
+                continue
+            values = rules[column]
+            allowed = route_ids if column == "route_id" else zone_ids
+            valid = valid & (values.isnull() | (values == "") | values.isin(allowed))
+        return valid
+
+    fare_ids = gtfs.filter("fare_rules", valid_rules, "fare_id")
+    gtfs.filter("fare_attributes", lambda df: df["fare_id"].isin(fare_ids))
+
+
 def filter_by_bounds(gtfs: GtfsDict, filt: BoundsFilter) -> GtfsDict:
     if isinstance(filt.bounds, list):
         bounds = shapely.geometry.box(*filt.bounds)
@@ -101,16 +122,7 @@ def filter_by_bounds(gtfs: GtfsDict, filt: BoundsFilter) -> GtfsDict:
         gtfs.filter(
             "calendar_dates", lambda df: df["service_id"].isin(trips["service_id"])
         )
-        fare_ids = gtfs.filter(
-            "fare_rules",
-            lambda df: (
-                df["route_id"].isin(trips["route_id"])
-                & df["contains_id"].isin(stops["zone_id"])
-                & df["origin_id"].isin(stops["zone_id"])
-            ),
-            "fare_id",
-        )
-        gtfs.filter("fare_attributes", lambda df: df["fare_id"].isin(fare_ids))
+        _filter_fares(gtfs, trips["route_id"], stops)
         agency_ids = gtfs.filter(
             "routes", lambda df: df["route_id"].isin(trips["route_id"]), "agency_id"
         )
@@ -192,16 +204,7 @@ def filter_by_route_type(gtfs: GtfsDict, filt: RouteTypeFilter) -> GtfsDict:
             ),
         )
         gtfs.filter("frequencies", lambda df: df["trip_id"].isin(trips["trip_id"]))
-        fare_ids = gtfs.filter(
-            "fare_rules",
-            lambda df: (
-                df["route_id"].isin(route_ids)
-                & df["contains_id"].isin(stops["zone_id"])
-                & df["origin_id"].isin(stops["zone_id"])
-            ),
-            "fare_id",
-        )
-        gtfs.filter("fare_attributes", lambda df: df["fare_id"].isin(fare_ids))
+        _filter_fares(gtfs, route_ids, stops)
         gtfs.remove_orphans()
         fix_calendar_problems(gtfs)
 
